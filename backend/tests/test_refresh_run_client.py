@@ -550,3 +550,29 @@ def test_lost_start_response_reuses_the_same_run_id_without_second_start(
     # Then
     assert start_count == 1
     assert result.status == "ok"
+
+
+def test_client_uses_new_status_after_waiting_for_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    claimed = _run_snapshot("running", "claimed")
+    claimed["items"][0]["claim_expires_at"] = (
+        datetime.now().astimezone() + timedelta(hours=1)
+    ).isoformat()
+    terminal = _run_snapshot("succeeded", "succeeded")
+    terminal["run"]["final_result"] = json.dumps({"status": "ok", "tasks": []})
+    calls = []
+
+    def request(url, method, timeout, headers=None, body=None):
+        calls.append(method)
+        if calls == ["POST"]:
+            return 200, claimed, 0.0
+        if calls == ["POST", "GET"]:
+            return 200, terminal, 0.0
+        pytest.fail(f"unexpected request after terminal status: {method} {url}")
+
+    monkeypatch.setattr("refresh_run_client.time.sleep", lambda seconds: None)
+    result = run_resumable_refresh(
+        RefreshRunClientConfig("https://api.example.com", "client-run", "client-run", "token"),
+        request,
+    )
+    assert calls == ["POST", "GET"]
+    assert result.status == "ok"
