@@ -359,7 +359,7 @@ def run_resumable_refresh(
             current = _read_status(config, request_json)
             if current is None:
                 raise RefreshRunClientError("refresh run disappeared while work was claimed")
-                snapshot = current
+            snapshot = current
         else:
             updated = _post_item(config, request_json, item.item_key)
             if updated is None:
