@@ -9,6 +9,7 @@ from threading import Lock
 import httpx
 
 from datafetchers import b3_di
+from db.refresh_run_models import MAX_WORK_ITEM_ATTEMPTS
 from ingestion_policy import (
     ErrorCategory,
     RetryBudget,
@@ -17,6 +18,7 @@ from ingestion_policy import (
     install_retry_budget,
     reset_retry_budget,
 )
+from refresh_retry_policy import failed_work_item_is_retryable
 from source_diagnostics import current_request_context, source_request_context
 
 
@@ -98,7 +100,7 @@ def test_request_identity_validation_and_nested_context_restore() -> None:
     assert current_request_context() is None
 
 
-def test_b3_wrapped_retry_failure_keeps_diagnostic_root_without_policy_reclassification(monkeypatch) -> None:
+def test_b3_exhausted_read_timeout_keeps_diagnostics_and_v6_retry_category(monkeypatch) -> None:
     def timed_out(url: str, **_kwargs):
         raise httpx.ReadTimeout("private transport detail", request=httpx.Request("GET", url))
 
@@ -110,7 +112,10 @@ def test_b3_wrapped_retry_failure_keeps_diagnostic_root_without_policy_reclassif
         try:
             b3_di._download_day_untracked(date(2026, 10, 28))
         except RuntimeError as error:
-            assert classify_exception(error) == ErrorCategory.INTERNAL_ERROR
+            category = classify_exception(error)
+            assert category == ErrorCategory.NETWORK_TIMEOUT
+            assert failed_work_item_is_retryable("b3_di", category.value, 1, 1, MAX_WORK_ITEM_ATTEMPTS)
+            assert not failed_work_item_is_retryable("b3_di", category.value, 2, 2, MAX_WORK_ITEM_ATTEMPTS)
         else:
             raise AssertionError("expected local B3 retry exhaustion")
     finally:
