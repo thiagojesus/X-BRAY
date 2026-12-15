@@ -1002,6 +1002,10 @@ def _probe_anbima(database: SourceDatabase, checked_at: str) -> list[dict[str, A
         return [_unavailable_result("anbima:IMA-B", checked_at, exc)]
 
 
+def _treasury_in_audit_scope(kind: str) -> bool:
+    return kind.strip().lower().startswith(("tesouro prefixado", "tesouro ipca", "tesouro selic"))
+
+
 def _parse_treasury_csv(payload: bytes) -> dict[tuple[str, str], dict[str, str]]:
     text = payload.decode("utf-8-sig")
     latest: dict[tuple[str, str], tuple[date, dict[str, str]]] = {}
@@ -1126,7 +1130,7 @@ def collect_provider_probe(
                 if latest_base is not None
                 and _date(row.get("Data Base", "")) == latest_base
                 and (_date(key[1]) or date.min) >= latest_base
-                and key[0].lower().startswith(("tesouro prefixado", "tesouro ipca", "tesouro selic"))
+                and _treasury_in_audit_scope(key[0])
             ]
             if not selected_rows:
                 return {
@@ -1177,6 +1181,31 @@ def collect_provider_probe(
         }
 
 
+_TREASURY_QUOTE_CSV_FIELDS = {
+    "name": "Tipo Titulo",
+    "maturityDate": "Data Vencimento",
+    "buyRate": "Taxa Compra Manha",
+    "sellRate": "Taxa Venda Manha",
+    "buyPrice": "PU Compra Manha",
+    "sellPrice": "PU Venda Manha",
+    "basePrice": "PU Base Manha",
+}
+
+
+def _treasury_quote_data(value: object) -> SourceRow | None:
+    """Read both legacy quote objects and the raw CSV rows stored by ingestion."""
+    data = _source_object(value)
+    if data is None:
+        return None
+    for key, csv_key in _TREASURY_QUOTE_CSV_FIELDS.items():
+        if key not in data and csv_key in data:
+            data[key] = data[csv_key]
+    for key in ("name", "maturityDate"):
+        if isinstance(item := data.get(key), str):
+            data[key] = item.strip()
+    return data
+
+
 def _probe_treasury(database: SourceDatabase, checked_at: str) -> list[dict[str, Any]]:
     try:
         source_rows = _parse_treasury_csv(_get(TREASURY_URL, None, MAX_CSV_BYTES, deadline=90))
@@ -1188,18 +1217,17 @@ def _probe_treasury(database: SourceDatabase, checked_at: str) -> list[dict[str,
             if latest_base is not None
             and _date(row.get("Data Base", "")) == latest_base
             and (_date(key[1]) or date.min) >= today
-            and key[0].lower().startswith(("tesouro prefixado", "tesouro ipca", "tesouro selic"))
+            and _treasury_in_audit_scope(key[0])
         }
         saved: list[dict[str, Any]] = []
         for row in database.get("treasury", []):
-            data = row.get("data_json")
-            data_record = _source_object(data)
-            if data_record is not None:
-                saved.append({**data_record, "_db_base_date": row.get("base_date"), "_db_fetched_at": row.get("fetched_at")})
+            data = _treasury_quote_data(row.get("data_json"))
+            if data is not None:
+                saved.append({**data, "_db_base_date": row.get("base_date"), "_db_fetched_at": row.get("fetched_at")})
         results: list[dict[str, Any]] = []
         for (kind, maturity), source in active_source.items():
             normalized_maturity = (_date(maturity) or date.min).isoformat()
-            dbrow = next((row for row in saved if row.get("name") == source.get("Tipo Titulo") and (_date(str(row.get("maturityDate", ""))) or date.min).isoformat() == normalized_maturity), None)
+            dbrow = next((row for row in saved if row.get("name") == kind and (_date(str(row.get("maturityDate", ""))) or date.min).isoformat() == normalized_maturity), None)
             ref = _date(source.get("Data Base", ""))
             fields = (("buy_rate", "Taxa Compra Manha"), ("sell_rate", "Taxa Venda Manha"),
                       ("buy_price", "PU Compra Manha"), ("sell_price", "PU Venda Manha"), ("base_price", "PU Base Manha"))
@@ -1405,7 +1433,7 @@ def _compare_treasury_probe(database: SourceDatabase, checked_at: str, probe: di
         return [result]
     saved: list[dict[str, Any]] = []
     for row in database.get("treasury", []):
-        data = _source_object(row.get("data_json"))
+        data = _treasury_quote_data(row.get("data_json"))
         if data is not None:
             saved.append({**data, "_db_base_date": row.get("base_date"), "_db_fetched_at": row.get("fetched_at")})
     results: list[dict[str, Any]] = []
@@ -1472,11 +1500,11 @@ def _treasury_expected_active(
     cutoff: date,
 ) -> tuple[date | None, set[str], list[str]]:
     """Choose the latest valid quote vintage first, then exclude its expired titles."""
-    eligible: list[tuple[date, str, date]] = []
+    eligible: list[tuple[date, str, date, bool]] = []
     metadata_errors: list[str] = []
     for row in database.get("treasury", []):
         base = _date(row.get("base_date"))
-        data = _source_object(row.get("data_json"))
+        data = _treasury_quote_data(row.get("data_json"))
         if base is None or base > cutoff:
             continue
         if data is None:
@@ -1487,15 +1515,15 @@ def _treasury_expected_active(
         if maturity is None or identity is None or row.get("bond_code") is None:
             metadata_errors.append("treasury_quote_identity_invalid")
             continue
-        eligible.append((base, identity, maturity))
+        eligible.append((base, identity, maturity, _treasury_in_audit_scope(str(data.get("name") or ""))))
     if not eligible:
         metadata_errors.append("no_valid_treasury_quote_vintage_at_or_before_cutoff")
         return None, set(), sorted(set(metadata_errors))
-    latest_base = max(base for base, _identity, _maturity in eligible)
+    latest_base = max(base for base, _identity, _maturity, _in_scope in eligible)
     expected = {
         identity
-        for base, identity, maturity in eligible
-        if base == latest_base and maturity >= latest_base
+        for base, identity, maturity, in_scope in eligible
+        if base == latest_base and maturity >= latest_base and in_scope
     }
     return latest_base, expected, sorted(set(metadata_errors))
 
