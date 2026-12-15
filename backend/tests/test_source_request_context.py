@@ -9,6 +9,7 @@ from threading import Lock
 import httpx
 
 from datafetchers import b3_di
+from db.refresh_run_models import MAX_WORK_ITEM_ATTEMPTS
 from ingestion_policy import (
     ErrorCategory,
     RetryBudget,
@@ -17,7 +18,6 @@ from ingestion_policy import (
     install_retry_budget,
     reset_retry_budget,
 )
-from db.refresh_run_models import MAX_WORK_ITEM_ATTEMPTS
 from refresh_retry_policy import failed_work_item_is_retryable
 from source_diagnostics import current_request_context, source_request_context
 
