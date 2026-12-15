@@ -1222,7 +1222,7 @@ def test_pg17_actual_sgs_http_200_validation_failure_persists_and_reports_withou
         thread.join(timeout=1)
 
 
-def test_pg17_b3_timeout_summary_keeps_runtime_policy_and_claim_correlation(
+def test_pg17_b3_timeout_summary_records_network_timeout_and_claim_correlation(
     isolated_pg17_schema: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1293,10 +1293,10 @@ def test_pg17_b3_timeout_summary_keeps_runtime_policy_and_claim_correlation(
         "FROM source_extractions WHERE run_id = ?",
         (str(run_id),),
     )[0]
-    assert extraction["status"] == "validation_error"
-    assert extraction["error_code"] == "RuntimeError"
-    assert extraction["error_detail"] == "RuntimeError"
-    assert extraction["error_category"] == "internal_error"
+    assert extraction["status"] == "network_error"
+    assert extraction["error_code"] == "SourceOperationError"
+    assert extraction["error_detail"] == "network"
+    assert extraction["error_category"] == "network_timeout"
     assert extraction["network_called"] == 1
     assert extraction["request_count"] == 2
     assert extraction["retry_count"] == 0
@@ -1318,7 +1318,7 @@ def test_pg17_b3_timeout_summary_keeps_runtime_policy_and_claim_correlation(
     assert summary["run_id"] == str(run_id)
     item = next(row for row in summary["items"] if row["extraction_id"] == extraction["extraction_id"])
     assert item["attempt_relation"] == "current"
-    assert item["error_category"] == "internal_error"
+    assert item["error_category"] == "network_timeout"
     assert item["legacy_error_code"] == "unknown"
     assert [request["failure_code"] for request in item["requests"]] == ["read_timeout", "read_timeout"]
     assert [request["request_context"]["local_attempt"] for request in item["requests"]] == [1, 2]
