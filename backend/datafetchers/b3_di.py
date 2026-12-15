@@ -20,7 +20,12 @@ from derived.real_rate_inputs import load_focus_expectations
 from ingestion_policy import ErrorCategory, current_retry_budget
 from provider_http import BINARY_MAX_BYTES, get_provider_response
 from source_diagnostics import source_request_context
-from source_ingestion import B3DiIngestion, FetchResult, SourceOperationError, acquisition_unit
+from source_ingestion import (
+    B3DiIngestion,
+    FetchResult,
+    SourceOperationError,
+    acquisition_unit,
+)
 
 B3_SPR_URL = "https://www.b3.com.br/pesquisapregao/download?filelist=SPRD{YYMMDD}.zip"
 REQUEST_TIMEOUT = 30
