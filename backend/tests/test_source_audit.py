@@ -1828,6 +1828,49 @@ def test_dual_probe_with_no_valid_environments_is_unavailable() -> None:
     assert results[0]["status"] == "source_unavailable"
 
 
+def test_treasury_audit_reads_persisted_csv_cohort(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from db.treasury_store import prepare_treasury_rows, validate_treasury_csv
+
+    cutoff = "2026-12-08T00:56:54Z"
+    reference = "2026-12-04"
+    maturity = "01/01/2099"
+    payload = (
+        b"Tipo Titulo;Data Vencimento;Data Base;Taxa Compra Manha;Taxa Venda Manha;"
+        b"PU Compra Manha;PU Venda Manha;PU Base Manha\n"
+        b"Tesouro Prefixado;01/01/2099;04/12/2026;10,10;10,20;700,0;690,0;695,0\n"
+        b"Tesouro Educa+;15/12/2041;04/12/2026;7,00;7,50;500,0;480,0;490,0\n"
+    )
+    parsed, _ = validate_treasury_csv(payload, capture_date=date(2026, 12, 8))
+    stored = prepare_treasury_rows(parsed)
+    persisted_payloads = [json.loads(raw) for _, _, raw in stored]
+    database: auditor.SourceDatabase = {"treasury": [
+        {"bond_code": code, "base_date": base, "data_json": data, "fetched_at": cutoff}
+        for (code, base, _), data in zip(stored, persisted_payloads, strict=True)
+    ]}
+    monkeypatch.setattr(auditor, "_get", lambda *args, **kwargs: payload)
+    source_row = {
+        "kind": "Tesouro Prefixado", "maturity": maturity, "base_date": "04/12/2026",
+        "buy_rate": "10,10", "sell_rate": "10,20", "buy_price": "700,0",
+        "sell_price": "690,0", "base_price": "695,0",
+    }
+    probe = {
+        "provider": "tesouro", "environment": "github_actions", "status": "valid",
+        "cutoff_at": cutoff, "source_checked_at": cutoff, "source_reference": reference,
+        "rows": [source_row], "payload_sha256": "a" * 64, "payload_bytes": len(payload), "row_count": 1,
+    }
+    results, summary = auditor._dual_probe_results(
+        "tesouro", database, cutoff,
+        {"github_actions": probe, "application": {**probe, "environment": "application"}},
+    )
+
+    assert summary["status"] == "corroborated"
+    assert [row["status"] for row in results] == ["matched"] * 5
+    assert [row["status"] for row in auditor._probe_treasury(database, cutoff)] == ["matched"] * 5
+    assert all("name" not in item for item in persisted_payloads)
+
+
 def test_treasury_dual_probe_fails_closed_on_missing_latest_active_db_identity() -> None:
     cutoff = "2026-10-25T12:00:00+00:00"
     latest = "2026-10-23"
